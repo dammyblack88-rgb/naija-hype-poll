@@ -1,31 +1,83 @@
 import { useEffect, useMemo, useState } from 'react'
 import './App.css'
-import { isSupabaseConfigured, supabase } from './lib/supabase'
 
 const DISCLAIMER =
   'Unofficial public opinion & campaign publicity platform for entertainment and engagement only.'
 const AVATAR_COLORS = ['green', 'red', 'blue', 'orange', 'purple', 'yellow']
+const STORAGE_KEY = 'letmecampaign-poll-v1'
+const INITIAL_CANDIDATES = [
+  { id: 'bola-tinubu', name: 'Bola Ahmed Tinubu', title: 'President of Nigeria', party: 'APC', country: 'Nigeria', initials: 'BT', color: 'green', hype: 24860 },
+  { id: 'peter-obi', name: 'Peter Obi', title: 'Former Governor', party: 'Labour Party', country: 'Nigeria', initials: 'PO', color: 'red', hype: 22140 },
+  { id: 'donald-trump', name: 'Donald Trump', title: 'President of the United States', party: 'Republican', country: 'United States', initials: 'DT', color: 'blue', hype: 19420 },
+  { id: 'atiku-abubakar', name: 'Atiku Abubakar', title: 'Former Vice President', party: 'PDP', country: 'Nigeria', initials: 'AA', color: 'blue', hype: 16890 },
+  { id: 'narendra-modi', name: 'Narendra Modi', title: 'Prime Minister of India', party: 'BJP', country: 'India', initials: 'NM', color: 'orange', hype: 15330 },
+  { id: 'kamala-harris', name: 'Kamala Harris', title: 'Former Vice President', party: 'Democratic', country: 'United States', initials: 'KH', color: 'purple', hype: 14280 },
+  { id: 'kwankwaso', name: 'Rabiu Kwankwaso', title: 'Former Governor', party: 'NNPP', country: 'Nigeria', initials: 'RK', color: 'red', hype: 12650 },
+  { id: 'cyril-ramaphosa', name: 'Cyril Ramaphosa', title: 'President of South Africa', party: 'ANC', country: 'South Africa', initials: 'CR', color: 'yellow', hype: 10840 },
+]
+
+function loadStoredPoll() {
+  try {
+    const savedPoll = window.localStorage.getItem(STORAGE_KEY)
+    if (!savedPoll) {
+      return {
+        candidates: INITIAL_CANDIDATES,
+        shoutouts: [],
+        votedCandidateIds: [],
+        error: '',
+      }
+    }
+
+    const parsedPoll = JSON.parse(savedPoll)
+    if (
+      !Array.isArray(parsedPoll.candidates)
+      || !Array.isArray(parsedPoll.shoutouts)
+      || !Array.isArray(parsedPoll.votedCandidateIds)
+    ) {
+      throw new Error('Saved poll data has an invalid format.')
+    }
+
+    return {
+      candidates: parsedPoll.candidates,
+      shoutouts: parsedPoll.shoutouts,
+      votedCandidateIds: parsedPoll.votedCandidateIds,
+      error: '',
+    }
+  } catch (error) {
+    return {
+      candidates: INITIAL_CANDIDATES,
+      shoutouts: [],
+      votedCandidateIds: [],
+      error: `Could not read saved poll data: ${error.message}`,
+    }
+  }
+}
+
+function savePoll(candidates, shoutouts, votedCandidateIds) {
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      candidates,
+      shoutouts,
+      votedCandidateIds: [...votedCandidateIds],
+    }))
+    return ''
+  } catch (error) {
+    return `Could not save poll data in this browser: ${error.message}`
+  }
+}
 
 function formatScore(score) {
   return new Intl.NumberFormat('en').format(score)
 }
 
 function App() {
-  const [user, setUser] = useState(null)
-  const [isAuthLoading, setIsAuthLoading] = useState(isSupabaseConfigured)
-  const [isDataLoading, setIsDataLoading] = useState(isSupabaseConfigured)
-  const [authMode, setAuthMode] = useState('signIn')
-  const [authEmail, setAuthEmail] = useState('')
-  const [authPassword, setAuthPassword] = useState('')
-  const [authError, setAuthError] = useState('')
-  const [dataError, setDataError] = useState('')
-  const [candidates, setCandidates] = useState([])
-  const [shoutouts, setShoutouts] = useState([])
-  const [approvedShoutoutCount, setApprovedShoutoutCount] = useState(0)
-  const [votedCandidateIds, setVotedCandidateIds] = useState(new Set())
-  const [pendingCandidates, setPendingCandidates] = useState([])
-  const [pendingShoutouts, setPendingShoutouts] = useState([])
-  const [refreshKey, setRefreshKey] = useState(0)
+  const [initialPoll] = useState(loadStoredPoll)
+  const [dataError, setDataError] = useState(initialPoll.error)
+  const [candidates, setCandidates] = useState(initialPoll.candidates)
+  const [shoutouts, setShoutouts] = useState(initialPoll.shoutouts)
+  const [votedCandidateIds, setVotedCandidateIds] = useState(
+    () => new Set(initialPoll.votedCandidateIds),
+  )
   const [filter, setFilter] = useState('All')
   const [activeShoutout, setActiveShoutout] = useState(null)
   const [shoutoutText, setShoutoutText] = useState('')
@@ -35,95 +87,6 @@ function App() {
   const [candidateParty, setCandidateParty] = useState('')
   const [candidateRegion, setCandidateRegion] = useState('Nigeria')
   const [candidateError, setCandidateError] = useState('')
-
-  useEffect(() => {
-    if (!supabase) return undefined
-
-    let active = true
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null)
-      setAuthError('')
-    })
-
-    supabase.auth.getSession().then(({ data, error }) => {
-      if (!active) return
-      if (error) setAuthError(error.message)
-      setUser(data.session?.user ?? null)
-      setIsAuthLoading(false)
-    }).catch((error) => {
-      if (!active) return
-      setAuthError(error.message)
-      setIsAuthLoading(false)
-    })
-
-    return () => {
-      active = false
-      subscription.unsubscribe()
-    }
-  }, [])
-
-  const isAdmin = user?.app_metadata?.poll_admin === true
-
-  useEffect(() => {
-    if (!supabase) return undefined
-
-    let active = true
-
-    async function loadPollData() {
-      const emptyResult = { data: [], error: null }
-      const [leaderboardResult, shoutoutsResult, votesResult, candidatesResult, pendingShoutoutsResult] =
-        await Promise.all([
-          supabase.from('candidate_leaderboard').select('*').order('hype', { ascending: false }),
-          supabase.from('shoutouts').select('id, candidate_id, text, created_at', { count: 'exact' })
-            .eq('status', 'approved').order('created_at', { ascending: false }).limit(100),
-          user
-            ? supabase.from('votes').select('candidate_id').eq('user_id', user.id)
-            : Promise.resolve(emptyResult),
-          isAdmin
-            ? supabase.from('candidates').select('id, name, party, country, created_at')
-              .eq('status', 'pending').order('created_at')
-            : Promise.resolve(emptyResult),
-          isAdmin
-            ? supabase.from('shoutouts').select('id, candidate_id, text, created_at')
-              .eq('status', 'pending').order('created_at')
-            : Promise.resolve(emptyResult),
-        ])
-
-      if (!active) return
-      const failedResult = [
-        leaderboardResult,
-        shoutoutsResult,
-        votesResult,
-        candidatesResult,
-        pendingShoutoutsResult,
-      ].find((result) => result.error)
-
-      if (failedResult) {
-        setDataError(failedResult.error.message)
-        setIsDataLoading(false)
-        return
-      }
-
-      setCandidates(leaderboardResult.data)
-      setShoutouts(shoutoutsResult.data)
-      setApprovedShoutoutCount(shoutoutsResult.count ?? shoutoutsResult.data.length)
-      setVotedCandidateIds(new Set(votesResult.data.map((vote) => vote.candidate_id)))
-      setPendingCandidates(candidatesResult.data)
-      setPendingShoutouts(pendingShoutoutsResult.data)
-      setDataError('')
-      setIsDataLoading(false)
-    }
-
-    loadPollData().catch((error) => {
-      if (!active) return
-      setDataError(error.message)
-      setIsDataLoading(false)
-    })
-
-    return () => {
-      active = false
-    }
-  }, [user, isAdmin, refreshKey])
 
   useEffect(() => {
     if (!isAddCandidateOpen) return undefined
@@ -141,83 +104,33 @@ function App() {
       if (filter === 'All') return true
       if (filter === 'Nigeria') return candidate.country === 'Nigeria'
       return candidate.country !== 'Nigeria'
-    })
+    }).sort((left, right) => right.hype - left.hype)
   }, [candidates, filter])
 
   const totalHype = candidates.reduce((total, candidate) => total + candidate.hype, 0)
+  const approvedShoutoutCount = shoutouts.length
 
   function showNotice(message) {
     setNotice(message)
     window.setTimeout(() => setNotice(''), 3200)
   }
 
-  function requireAccount() {
-    if (user) return true
-    setAuthMode('signIn')
-    showNotice('Sign in or create an account to take part.')
-    document.getElementById('account')?.scrollIntoView({ behavior: 'smooth' })
-    return false
-  }
-
-  async function submitAuthentication(event) {
-    event.preventDefault()
-    if (!supabase) return
-
-    setAuthError('')
-    try {
-      const result = authMode === 'signUp'
-        ? await supabase.auth.signUp({
-          email: authEmail.trim(),
-          password: authPassword,
-          options: { emailRedirectTo: window.location.origin },
-        })
-        : await supabase.auth.signInWithPassword({
-          email: authEmail.trim(),
-          password: authPassword,
-        })
-
-      if (result.error) {
-        setAuthError(result.error.message)
-        return
-      }
-      if (authMode === 'signUp' && !result.data.session) {
-        showNotice('Account created. Check your email to confirm before signing in.')
-      }
-      setAuthPassword('')
-    } catch (error) {
-      setAuthError(error.message)
+  function voteForCandidate(candidateId) {
+    if (votedCandidateIds.has(candidateId)) {
+      showNotice('You have already voted for this leader in this browser.')
+      return
     }
-  }
 
-  async function signOut() {
-    if (!supabase) return
-    try {
-      const { error } = await supabase.auth.signOut()
-      if (error) setAuthError(error.message)
-    } catch (error) {
-      setAuthError(error.message)
-    }
-  }
-
-  async function voteForCandidate(candidateId) {
-    if (!requireAccount() || !supabase) return
-
-    try {
-      const { error } = await supabase.from('votes').insert({
-        candidate_id: candidateId,
-      })
-      if (error) {
-        showNotice(error.code === '23505'
-          ? 'You have already voted for this candidate.'
-          : error.message)
-        return
-      }
-      setVotedCandidateIds((current) => new Set([...current, candidateId]))
-      setRefreshKey((current) => current + 1)
-      showNotice('Your vote is included in the shared leaderboard.')
-    } catch (error) {
-      showNotice(error.message)
-    }
+    const updatedCandidates = candidates.map((candidate) => (
+      candidate.id === candidateId
+        ? { ...candidate, hype: candidate.hype + 1 }
+        : candidate
+    ))
+    const updatedVotes = new Set([...votedCandidateIds, candidateId])
+    setCandidates(updatedCandidates)
+    setVotedCandidateIds(updatedVotes)
+    setDataError(savePoll(updatedCandidates, shoutouts, updatedVotes))
+    showNotice('Your vote is saved in this browser only.')
   }
 
   function shareUrl(candidate, rank) {
@@ -225,35 +138,29 @@ function App() {
     return `https://wa.me/?text=${encodeURIComponent(message)}`
   }
 
-  async function postShoutout(event, candidateId) {
+  function postShoutout(event, candidateId) {
     event.preventDefault()
-    if (!requireAccount() || !supabase) return
 
     const text = shoutoutText.trim()
     if (!text) return
 
-    try {
-      const { error } = await supabase.from('shoutouts').insert({
-        candidate_id: candidateId,
-        text,
-      })
-      if (error) {
-        showNotice(error.message)
-        return
-      }
-    } catch (error) {
-      showNotice(error.message)
-      return
-    }
+    const id = globalThis.crypto?.randomUUID?.()
+      ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const updatedShoutouts = [{
+      id,
+      candidate_id: candidateId,
+      text,
+      created_at: new Date().toISOString(),
+    }, ...shoutouts]
+    setShoutouts(updatedShoutouts)
+    setDataError(savePoll(candidates, updatedShoutouts, votedCandidateIds))
     setShoutoutText('')
     setActiveShoutout(null)
-    setRefreshKey((current) => current + 1)
-    showNotice('Your shoutout was sent for review.')
+    showNotice('Shoutout saved in this browser only.')
   }
 
-  async function addCandidate(event) {
+  function addCandidate(event) {
     event.preventDefault()
-    if (!requireAccount() || !supabase) return
 
     const name = candidateName.trim()
     const party = candidateParty.trim()
@@ -267,46 +174,26 @@ function App() {
       .slice(0, 2)
       .map((part) => part[0].toUpperCase())
       .join('')
-    try {
-      const { error } = await supabase.from('candidates').insert({
-        id: `community-${crypto.randomUUID()}`,
-        name,
-        party,
-        country: candidateRegion,
-        initials,
-        color: AVATAR_COLORS[candidates.length % AVATAR_COLORS.length],
-      })
-      if (error) {
-        setCandidateError(error.message)
-        return
-      }
-    } catch (error) {
-      setCandidateError(error.message)
-      return
-    }
+    const id = globalThis.crypto?.randomUUID?.()
+      ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const updatedCandidates = [...candidates, {
+      id: `community-${id}`,
+      name,
+      title: 'Community submission',
+      party,
+      country: candidateRegion,
+      initials,
+      color: AVATAR_COLORS[candidates.length % AVATAR_COLORS.length],
+      hype: 1,
+    }]
+    setCandidates(updatedCandidates)
+    setDataError(savePoll(updatedCandidates, shoutouts, votedCandidateIds))
     setCandidateName('')
     setCandidateParty('')
     setCandidateRegion('Nigeria')
     setCandidateError('')
     setIsAddCandidateOpen(false)
-    setRefreshKey((current) => current + 1)
-    showNotice('Candidate submitted for review.')
-  }
-
-  async function reviewSubmission(table, id, status) {
-    if (!supabase || !isAdmin) return
-    try {
-      const { error } = await supabase.from(table).update({ status }).eq('id', id)
-      if (error) {
-        showNotice(error.message)
-        return
-      }
-    } catch (error) {
-      showNotice(error.message)
-      return
-    }
-    setRefreshKey((current) => current + 1)
-    showNotice(`Submission ${status}.`)
+    showNotice('Candidate added to this browser’s leaderboard.')
   }
 
   const sponsorUrl = 'https://wa.me'
@@ -324,13 +211,7 @@ function App() {
         <div className="header-right">
           <span className="live-label">
             <span className="live-dot" />
-            {dataError
-              ? 'POLL CONNECTION ISSUE'
-              : isDataLoading
-                ? 'CONNECTING TO POLL'
-                : isSupabaseConfigured
-                  ? 'LIVE GLOBAL POLL'
-                  : 'SETUP REQUIRED'}
+            BROWSER-ONLY BETA
           </span>
           <a className="header-boost-link" href="#leaderboard">
             Explore leaderboard <span aria-hidden="true">↘</span>
@@ -349,7 +230,7 @@ function App() {
             </h1>
             <p className="hero-description">
               A crowd-powered snapshot of the names making the most noise.
-              Sign in to cast a vote and join the conversation.
+              Vote, add a candidate, and share your pick without signing up.
             </p>
             <p className="platform-neutrality">
               <strong>Independent by design.</strong> We don&apos;t support any particular party
@@ -360,7 +241,7 @@ function App() {
                 See the rankings <span aria-hidden="true">↓</span>
               </a>
               <span className="no-login-note">
-                <span aria-hidden="true">✓</span> One vote per candidate
+                <span aria-hidden="true">✓</span> No signup needed
               </span>
             </div>
             <p className="header-disclaimer">{DISCLAIMER}</p>
@@ -369,10 +250,10 @@ function App() {
           <div className="hero-scoreboard" aria-label="LetMeCampaign summary">
             <div className="scoreboard-topline">
               <span>HYPE INDEX</span>
-              <span className="scoreboard-date">ALL LEADERS</span>
+              <span className="scoreboard-date">LOCAL BETA</span>
             </div>
             <div className="scoreboard-total">{formatScore(totalHype)}</div>
-            <div className="scoreboard-caption">community hype points</div>
+            <div className="scoreboard-caption">local beta hype points</div>
             <div className="scoreboard-rule" />
             <div className="scoreboard-bottom">
               <div>
@@ -389,64 +270,12 @@ function App() {
           <div className="hero-decoration" aria-hidden="true">HYPE<br />IS A<br />VERB.</div>
         </section>
 
-        <section className="account-panel" id="account">
-          <div className="account-copy">
-            <div className="eyebrow"><span /> PARTICIPATE</div>
-            <h2>{user ? 'You’re part of the poll.' : 'Join the conversation.'}</h2>
-            <p>
-              {user
-                ? `Signed in as ${user.email}. Votes are limited to one per candidate.`
-                : 'Create an account or sign in to vote, submit a candidate, or send a shoutout.'}
-            </p>
-          </div>
-          {!isSupabaseConfigured ? (
-            <p className="account-message" role="alert">
-              Shared poll setup is incomplete. Add the Supabase URL and publishable key to the site environment.
-            </p>
-          ) : isAuthLoading ? (
-            <p className="account-message" role="status">Connecting to your account…</p>
-          ) : user ? (
-            <button className="account-submit" type="button" onClick={signOut}>Sign out</button>
-          ) : (
-            <form className="account-form" onSubmit={submitAuthentication}>
-              <label htmlFor="account-email">Email</label>
-              <input
-                id="account-email"
-                type="email"
-                autoComplete="email"
-                required
-                value={authEmail}
-                onChange={(event) => setAuthEmail(event.target.value)}
-              />
-              <label htmlFor="account-password">Password</label>
-              <input
-                id="account-password"
-                type="password"
-                autoComplete={authMode === 'signUp' ? 'new-password' : 'current-password'}
-                minLength={8}
-                required
-                value={authPassword}
-                onChange={(event) => setAuthPassword(event.target.value)}
-              />
-              {authError && <p className="account-error" role="alert">{authError}</p>}
-              <div className="account-actions">
-                <button className="account-submit" type="submit">
-                  {authMode === 'signUp' ? 'Create account' : 'Sign in'}
-                </button>
-                <button
-                  className="account-switch"
-                  type="button"
-                  onClick={() => {
-                    setAuthMode(authMode === 'signUp' ? 'signIn' : 'signUp')
-                    setAuthError('')
-                  }}
-                >
-                  {authMode === 'signUp' ? 'Already registered? Sign in' : 'New here? Create an account'}
-                </button>
-              </div>
-              <p className="account-note">Confirm your email before your first sign-in.</p>
-            </form>
-          )}
+        <section className="participation-note" aria-label="How this beta poll works">
+          <strong>No account, no hassle.</strong>
+          <span>
+            This beta saves votes, candidates, and shoutouts only in this browser. Other visitors
+            won&apos;t see your changes, and clearing browser data resets them.
+          </span>
         </section>
 
         <a className="sponsor-banner sponsor-banner-top" href={sponsorUrl} target="_blank" rel="noreferrer">
@@ -475,7 +304,6 @@ function App() {
               className="add-candidate-button"
               type="button"
               onClick={() => {
-                if (!requireAccount()) return
                 setCandidateError('')
                 setIsAddCandidateOpen(true)
               }}
@@ -502,8 +330,7 @@ function App() {
             <span className="results-count">{rankedCandidates.length} LEADERS <span>·</span> RANKED BY HYPE</span>
           </div>
 
-          {dataError && <p className="data-error" role="alert">Could not load the shared poll: {dataError}</p>}
-          {isDataLoading && <p className="data-loading" role="status">Loading the shared leaderboard…</p>}
+          {dataError && <p className="data-error" role="alert">{dataError}</p>}
           <div className="candidate-list">
             {rankedCandidates.map((candidate, index) => {
               const candidateShoutouts = shoutouts.filter(
@@ -545,11 +372,11 @@ function App() {
                       <button
                         className="boost-button"
                         type="button"
-                        disabled={hasVoted || isDataLoading}
+                        disabled={hasVoted}
                         onClick={() => voteForCandidate(candidate.id)}
                       >
                         <span aria-hidden="true">{hasVoted ? '✓' : '+'}</span>
-                        {hasVoted ? 'Voted' : 'Vote'} <small>{hasVoted ? '(once per leader)' : '(+1 Hype)'}</small>
+                        {hasVoted ? 'Voted' : 'Vote'} <small>{hasVoted ? '(in this browser)' : '(+1 Hype)'}</small>
                       </button>
                       <div className="secondary-actions">
                         <a className="share-button" href={shareUrl(candidate, index + 1)} target="_blank" rel="noreferrer">
@@ -560,7 +387,6 @@ function App() {
                           type="button"
                           aria-expanded={isShoutoutOpen}
                           onClick={() => {
-                            if (!requireAccount()) return
                             setActiveShoutout(isShoutoutOpen ? null : candidate.id)
                             setShoutoutText('')
                           }}
@@ -583,7 +409,7 @@ function App() {
                           />
                           <button type="submit" disabled={!shoutoutText.trim()}>Post shoutout</button>
                         </div>
-                        <span className="input-hint">Up to 100 characters · reviewed before publication</span>
+                        <span className="input-hint">Up to 100 characters · saved in this browser only</span>
                       </form>
                     )}
                   </article>
@@ -598,58 +424,14 @@ function App() {
               )
             })}
           </div>
-          {isSupabaseConfigured && !isDataLoading && !dataError && rankedCandidates.length === 0 && (
-            <p className="data-loading">No approved candidates are available yet.</p>
+          {rankedCandidates.length === 0 && (
+            <p className="data-loading">No candidates are available in this browser yet.</p>
           )}
-          <p className="score-footnote">Starting scores are preset. Each account can vote once for each candidate. New candidates and shoutouts appear after review.</p>
+          <p className="score-footnote">
+            Starting scores are demo values. Votes and additions are saved in this browser only; this beta
+            is not a shared or verified worldwide poll.
+          </p>
         </section>
-
-        {isAdmin && (
-          <section className="moderation-panel">
-            <div className="eyebrow"><span /> ADMIN REVIEW</div>
-            <h2>Community submissions</h2>
-            {pendingCandidates.length === 0 && pendingShoutouts.length === 0 ? (
-              <p className="data-loading">There are no submissions awaiting review.</p>
-            ) : (
-              <div className="moderation-list">
-                {pendingCandidates.map((candidate) => (
-                  <article className="moderation-item" key={candidate.id}>
-                    <div>
-                      <strong>{candidate.name}</strong>
-                      <span>{candidate.party} · {candidate.country} · Candidate</span>
-                    </div>
-                    <div className="moderation-actions">
-                      <button type="button" onClick={() => reviewSubmission('candidates', candidate.id, 'approved')}>
-                        Approve
-                      </button>
-                      <button type="button" onClick={() => reviewSubmission('candidates', candidate.id, 'rejected')}>
-                        Reject
-                      </button>
-                    </div>
-                  </article>
-                ))}
-                {pendingShoutouts.map((shoutout) => (
-                  <article className="moderation-item" key={shoutout.id}>
-                    <div>
-                      <strong>{shoutout.text}</strong>
-                      <span>
-                        {candidates.find((candidate) => candidate.id === shoutout.candidate_id)?.name ?? 'Candidate'} · Shoutout
-                      </span>
-                    </div>
-                    <div className="moderation-actions">
-                      <button type="button" onClick={() => reviewSubmission('shoutouts', shoutout.id, 'approved')}>
-                        Approve
-                      </button>
-                      <button type="button" onClick={() => reviewSubmission('shoutouts', shoutout.id, 'rejected')}>
-                        Reject
-                      </button>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
 
         <section className="bottom-sponsor">
           <div className="bottom-sponsor-icon" aria-hidden="true">✳</div>
@@ -697,7 +479,7 @@ function App() {
             <div className="eyebrow"><span /> HAVE SOMEONE IN MIND?</div>
             <h2 id="candidate-modal-title">Add your candidate.</h2>
             <p className="modal-description">
-              Submit a name for review. Approved candidates appear on the shared leaderboard.
+              Add a name to the leaderboard saved in this browser.
             </p>
             <form className="candidate-form" onSubmit={addCandidate}>
               <label htmlFor="candidate-name">Candidate Name</label>
@@ -731,9 +513,9 @@ function App() {
               </select>
               {candidateError && <p className="candidate-form-error" role="alert">{candidateError}</p>}
               <button className="candidate-submit" type="submit">
-                Send for review <span aria-hidden="true">↗</span>
+                Add candidate <span aria-hidden="true">↗</span>
               </button>
-              <span className="candidate-form-note">Approved candidates start with 1 Hype Point.</span>
+              <span className="candidate-form-note">New candidates start with 1 Hype Point.</span>
             </form>
           </section>
         </div>
